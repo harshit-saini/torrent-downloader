@@ -1,0 +1,365 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Download torrents with Fargate and store the files in S3.
+
+Parameters:
+  DiskGiB:
+    Type: Number
+    Default: 20
+    MinValue: 20
+    MaxValue: 200
+    Description: Disk per download. The first 20 GiB are free and hold torrents up to about 18 GB.
+  MaxConcurrentDownloads:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    MaxValue: 100
+    Description: The API returns 429 while this many downloads are running.
+  FileRetentionDays:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: Delete files from S3 after this many days. 0 keeps them until you delete them.
+
+Conditions:
+  CustomDisk: !Not [!Equals [!Ref DiskGiB, 20]]
+  ExpireFiles: !Not [!Equals [!Ref FileRetentionDays, 0]]
+
+Globals:
+  Api:
+    OpenApiVersion: 3.0.1
+  Function:
+    CodeUri: api/
+    Runtime: python3.13
+    Architectures: [arm64]
+    MemorySize: 512
+    Timeout: 28
+    LoggingConfig:
+      LogGroup: !Ref ApiLogs
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref JobsTable
+        BUCKET_NAME: !Ref FilesBucket
+        CLUSTER_ARN: !GetAtt Cluster.Arn
+
+Resources:
+  # --- Storage ---------------------------------------------------------------
+  FilesBucket:
+    Type: AWS::S3::Bucket
+    # Deleting the stack keeps your files.
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: remove-interrupted-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+          - !If
+            - ExpireFiles
+            - Id: expire-files
+              Status: Enabled
+              Prefix: downloads/
+              ExpirationInDays: !Ref FileRetentionDays
+            - !Ref AWS::NoValue
+
+  JobsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: job_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: job_id, KeyType: HASH }
+
+  # --- Network ---------------------------------------------------------------
+  # Public subnets and no NAT gateway, which would cost about $32 a month idle.
+  # The security group allows no inbound connections.
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - { Key: Name, Value: !Ref AWS::StackName }
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+
+  InternetRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+
+  SubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.1.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+
+  SubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubnetA
+      RouteTableId: !Ref RouteTable
+
+  SubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubnetB
+      RouteTableId: !Ref RouteTable
+
+  S3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.s3
+      RouteTableIds: [!Ref RouteTable]
+
+  WorkerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Torrent worker, outbound only
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - { IpProtocol: "-1", CidrIp: 0.0.0.0/0 }
+
+  # --- Fargate worker --------------------------------------------------------
+  WorkerRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      EmptyOnDelete: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules": [{"rulePriority": 1, "description": "Remove replaced images",
+            "selection": {"tagStatus": "untagged", "countType": "sinceImagePushed",
+                          "countUnit": "days", "countNumber": 1},
+            "action": {"type": "expire"}}]}
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      RetentionInDays: 14
+
+  # Used by ECS itself to pull the image and write logs.
+  WorkerExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: &ecs-tasks
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  # Used by the worker code.
+  WorkerTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: *ecs-tasks
+      Policies:
+        - PolicyName: worker
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:PutObject, s3:AbortMultipartUpload]
+                Resource: !Sub ${FilesBucket.Arn}/downloads/*
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt JobsTable.Arn
+
+  WorkerTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub ${AWS::StackName}-worker
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: "1024"
+      Memory: "2048"
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      EphemeralStorage: !If
+        - CustomDisk
+        - SizeInGiB: !Ref DiskGiB
+        - !Ref AWS::NoValue
+      ExecutionRoleArn: !GetAtt WorkerExecutionRole.Arn
+      TaskRoleArn: !GetAtt WorkerTaskRole.Arn
+      ContainerDefinitions:
+        - Name: worker
+          Image: !Sub ${WorkerRepository.RepositoryUri}:latest
+          Essential: true
+          # Forwards SIGTERM, so cancelling stops the task at once.
+          LinuxParameters:
+            InitProcessEnabled: true
+          Environment:
+            - { Name: TABLE_NAME, Value: !Ref JobsTable }
+            - { Name: BUCKET_NAME, Value: !Ref FilesBucket }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref WorkerLogs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: worker
+
+  # --- API -------------------------------------------------------------------
+  DownloadApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: v1
+      EndpointConfiguration:
+        Type: REGIONAL
+      Auth:
+        ApiKeyRequired: true
+        UsagePlan:
+          CreateUsagePlan: PER_API
+          Throttle: { RateLimit: 5, BurstLimit: 10 }
+          Quota: { Limit: 5000, Period: DAY }
+
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      RetentionInDays: 14
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.handler
+      Environment:
+        Variables:
+          MAX_CONCURRENT_DOWNLOADS: !Ref MaxConcurrentDownloads
+          TASK_DEFINITION_ARN: !Ref WorkerTask
+          SUBNET_IDS: !Sub ${SubnetA},${SubnetB}
+          SECURITY_GROUP_ID: !Ref WorkerSecurityGroup
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:Scan]
+              Resource: !GetAtt JobsTable.Arn
+            - Effect: Allow
+              Action: s3:ListBucket
+              Resource: !GetAtt FilesBucket.Arn
+              Condition:
+                StringLike: { "s3:prefix": downloads/* }
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub ${FilesBucket.Arn}/downloads/*
+            - Effect: Allow
+              Action: ecs:RunTask
+              Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-worker:*
+            - Effect: Allow
+              Action: ecs:StopTask
+              Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${Cluster}/*
+            - Effect: Allow
+              Action: ecs:ListTasks
+              Resource: "*"
+              Condition:
+                ArnEquals: { "ecs:cluster": !GetAtt Cluster.Arn }
+            - Effect: Allow
+              Action: iam:PassRole
+              Resource: [!GetAtt WorkerExecutionRole.Arn, !GetAtt WorkerTaskRole.Arn]
+              Condition:
+                StringEquals: { "iam:PassedToService": ecs-tasks.amazonaws.com }
+      Events:
+        Create:
+          Type: Api
+          Properties: { RestApiId: !Ref DownloadApi, Path: /downloads, Method: post }
+        List:
+          Type: Api
+          Properties: { RestApiId: !Ref DownloadApi, Path: /downloads, Method: get }
+        Get:
+          Type: Api
+          Properties: { RestApiId: !Ref DownloadApi, Path: "/downloads/{id}", Method: get }
+        Cancel:
+          Type: Api
+          Properties: { RestApiId: !Ref DownloadApi, Path: "/downloads/{id}/cancel", Method: post }
+
+  # Marks jobs as failed when their task crashes or never starts, and removes
+  # partly uploaded files.
+  TaskStoppedFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.task_stopped_handler
+      Timeout: 300
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt JobsTable.Arn
+            - Effect: Allow
+              Action: s3:ListBucket
+              Resource: !GetAtt FilesBucket.Arn
+              Condition:
+                StringLike: { "s3:prefix": downloads/* }
+            - Effect: Allow
+              Action: s3:DeleteObject
+              Resource: !Sub ${FilesBucket.Arn}/downloads/*
+            - Effect: Allow
+              Action: ecs:DescribeTasks
+              Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${Cluster}/*
+      Events:
+        TaskStopped:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: [aws.ecs]
+              detail-type: [ECS Task State Change]
+              detail:
+                clusterArn: [!GetAtt Cluster.Arn]
+                lastStatus: [STOPPED]
+
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${DownloadApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/v1
+  ApiKeyId:
+    Description: Read the key with aws apigateway get-api-key --include-value --api-key <id>
+    Value: !Ref DownloadApiApiKey
+  BucketName:
+    Value: !Ref FilesBucket
+  WorkerRepositoryUri:
+    Value: !GetAtt WorkerRepository.RepositoryUri
+  WorkerLogGroup:
+    Value: !Ref WorkerLogs

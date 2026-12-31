@@ -1,0 +1,3 @@
+-r ../worker/requirements.txt
+moto[dynamodb,s3]==5.*
+pytest

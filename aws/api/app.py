@@ -1,0 +1,302 @@
+"""API Lambda: starts, lists, reports on and cancels torrent downloads.
+
+`handler` serves API Gateway. `task_stopped_handler` runs whenever a Fargate task
+stops, so a task that crashed or never started does not leave its job stuck.
+"""
+
+import base64
+import binascii
+import json
+import os
+import re
+import time
+import uuid
+from decimal import Decimal
+from urllib.parse import parse_qs, urlsplit
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+ACTIVE = ("QUEUED", "DOWNLOADING", "UPLOADING")
+MAX_SOURCE_LENGTH = 16 * 1024
+LINK_EXPIRY_SECONDS = 3600
+FILES_PER_PAGE = 500
+
+REGION = os.environ["AWS_REGION"]
+CLUSTER = os.environ["CLUSTER_ARN"]
+BUCKET = os.environ["BUCKET_NAME"]
+
+table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+ecs = boto3.client("ecs")
+# The regional endpoint matters: links to the global one can redirect, which
+# breaks their signature, while a new bucket's DNS is still propagating.
+s3 = boto3.client(
+    "s3",
+    endpoint_url=f"https://s3.{REGION}.amazonaws.com",
+    config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}),
+)
+
+
+class ApiError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def handler(event, context):
+    routes = {
+        "POST /downloads": create_download,
+        "GET /downloads": list_downloads,
+        "GET /downloads/{id}": get_download,
+        "POST /downloads/{id}/cancel": cancel_download,
+    }
+    try:
+        status, body = routes[f"{event['httpMethod']} {event['resource']}"](event)
+    except ApiError as e:
+        status, body = e.status, {"error": str(e)}
+    return {
+        "statusCode": status,
+        "headers": {"Content-Type": "application/json"},
+        "body": json.dumps(body, default=to_json),
+    }
+
+
+def to_json(value):
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    raise TypeError(f"Cannot serialise {type(value).__name__}")
+
+
+# --- Routes -----------------------------------------------------------------
+
+
+def create_download(event):
+    source = parse_source(event)
+    limit = int(os.environ["MAX_CONCURRENT_DOWNLOADS"])
+    if len(ecs.list_tasks(cluster=CLUSTER, desiredStatus="RUNNING")["taskArns"]) >= limit:
+        raise ApiError(429, f"Already running {limit} downloads. Try again when one finishes.")
+
+    now = int(time.time())
+    job = {
+        "job_id": str(uuid.uuid4()),
+        "status": "QUEUED",
+        "source": source,
+        "created_at": now,
+        "updated_at": now,
+    }
+    table.put_item(Item=job)
+    try:
+        task_arn = start_task(job["job_id"])
+    except Exception as e:
+        print(f"RunTask failed for {job['job_id']}: {e}")
+        finish(job["job_id"], "FAILED", f"Could not start the Fargate task: {e}")
+        raise ApiError(503, f"Could not start the Fargate task: {e}") from e
+    table.update_item(
+        Key={"job_id": job["job_id"]},
+        UpdateExpression="SET task_arn = :arn",
+        ExpressionAttributeValues={":arn": task_arn},
+    )
+    return 202, present(job)
+
+
+def list_downloads(event):
+    jobs, page = [], {}
+    while True:
+        result = table.scan(**page)
+        jobs += result["Items"]
+        if "LastEvaluatedKey" not in result:
+            break
+        page = {"ExclusiveStartKey": result["LastEvaluatedKey"]}
+    jobs.sort(key=lambda job: job["created_at"], reverse=True)
+    return 200, {"downloads": [present(job) for job in jobs[:100]]}
+
+
+def get_download(event):
+    job = load_job(event["pathParameters"]["id"])
+    body = present(job)
+    if job["status"] == "COMPLETED":
+        token = (event.get("queryStringParameters") or {}).get("next_token")
+        body |= list_files(job["job_id"], token)
+    return 200, body
+
+
+def cancel_download(event):
+    job = load_job(event["pathParameters"]["id"])
+    if not finish(job["job_id"], "CANCELLED"):
+        raise ApiError(409, "This download has already finished")
+    # Without a task_arn the task is still being launched. The worker checks the
+    # job's status when it starts, so it will exit by itself.
+    if "task_arn" in job:
+        ecs.stop_task(cluster=CLUSTER, task=job["task_arn"], reason="Cancelled through the API")
+    return 200, present(load_job(job["job_id"]))
+
+
+# --- Task state -------------------------------------------------------------
+
+
+def task_stopped_handler(event, context):
+    """EventBridge target for ECS tasks that reached STOPPED."""
+    arn = event["detail"]["taskArn"]
+    tasks = ecs.describe_tasks(cluster=CLUSTER, tasks=[arn])["tasks"]
+    job_id = tasks[0].get("startedBy") if tasks else None
+    if not job_id or not table.get_item(Key={"job_id": job_id}).get("Item"):
+        print(f"Ignoring {arn}: it does not belong to a job")
+        return
+    finish(job_id, "FAILED", stop_reason(tasks[0]))
+    if load_job(job_id)["status"] != "COMPLETED":
+        delete_files(job_id)
+
+
+def stop_reason(task):
+    container = (task.get("containers") or [{}])[0]
+    if container.get("exitCode") == 137:
+        return "The download task ran out of memory or was killed"
+    return container.get("reason") or task.get("stoppedReason") or "The download task stopped"
+
+
+def start_task(job_id):
+    result = ecs.run_task(
+        cluster=CLUSTER,
+        taskDefinition=os.environ["TASK_DEFINITION_ARN"],
+        launchType="FARGATE",
+        count=1,
+        startedBy=job_id,
+        networkConfiguration={
+            "awsvpcConfiguration": {
+                "subnets": os.environ["SUBNET_IDS"].split(","),
+                "securityGroups": [os.environ["SECURITY_GROUP_ID"]],
+                "assignPublicIp": "ENABLED",
+            }
+        },
+        overrides={
+            "containerOverrides": [
+                {"name": "worker", "environment": [{"name": "JOB_ID", "value": job_id}]}
+            ]
+        },
+    )
+    if not result["tasks"]:
+        raise RuntimeError(result["failures"][0].get("reason", "unknown ECS failure"))
+    return result["tasks"][0]["taskArn"]
+
+
+# --- Jobs -------------------------------------------------------------------
+
+
+def load_job(job_id):
+    job = table.get_item(Key={"job_id": job_id}, ConsistentRead=True).get("Item")
+    if not job:
+        raise ApiError(404, "No such download")
+    return job
+
+
+def finish(job_id, status, error=None):
+    """Move an active job to a final status. Returns False if it was already final."""
+    names = {"#status": "status"}
+    values = {":status": status, ":now": int(time.time())}
+    values |= {f":active{i}": s for i, s in enumerate(ACTIVE)}
+    update = "SET #status = :status, updated_at = :now"
+    if error:
+        names["#error"] = "error"
+        values[":error"] = error
+        update += ", #error = :error"
+    try:
+        table.update_item(
+            Key={"job_id": job_id},
+            UpdateExpression=update,
+            ConditionExpression="#status IN (:active0, :active1, :active2)",
+            ExpressionAttributeNames=names,
+            ExpressionAttributeValues=values,
+        )
+    except ClientError as e:
+        if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            return False
+        raise
+    return True
+
+
+def present(job):
+    """The public view of a job, with progress worked out for its current stage."""
+    body = {k: v for k, v in job.items() if k not in ("job_id", "task_arn")}
+    body = {"id": job["job_id"], **body}
+    done = job.get("uploaded_bytes" if job["status"] == "UPLOADING" else "downloaded_bytes")
+    if job["status"] == "COMPLETED":
+        body["progress_percent"] = 100
+    elif done is not None and job.get("total_bytes"):
+        body["progress_percent"] = round(float(done / job["total_bytes"]) * 100, 1)
+    if job["status"] != "DOWNLOADING":
+        body.pop("download_rate", None)
+        body.pop("peers", None)
+    return body
+
+
+# --- Files ------------------------------------------------------------------
+
+
+def list_files(job_id, token=None):
+    prefix = f"downloads/{job_id}/"
+    page = {"ContinuationToken": token} if token else {}
+    try:
+        result = s3.list_objects_v2(Bucket=BUCKET, Prefix=prefix, MaxKeys=FILES_PER_PAGE, **page)
+    except ClientError as e:
+        if token and e.response["Error"]["Code"] == "InvalidArgument":
+            raise ApiError(400, "Invalid next_token") from e
+        raise
+    body = {
+        "s3_uri": f"s3://{BUCKET}/{prefix}",
+        "links_expire_in_seconds": LINK_EXPIRY_SECONDS,
+        "files": [
+            {
+                "path": item["Key"].removeprefix(prefix),
+                "size": item["Size"],
+                "url": s3.generate_presigned_url(
+                    "get_object",
+                    Params={"Bucket": BUCKET, "Key": item["Key"]},
+                    ExpiresIn=LINK_EXPIRY_SECONDS,
+                ),
+            }
+            for item in result.get("Contents", [])
+        ],
+    }
+    if result["IsTruncated"]:
+        body["next_token"] = result["NextContinuationToken"]
+    return body
+
+
+def delete_files(job_id):
+    """Remove the partial upload of a job that did not complete."""
+    pages = s3.get_paginator("list_objects_v2").paginate(
+        Bucket=BUCKET, Prefix=f"downloads/{job_id}/"
+    )
+    for page in pages:
+        if keys := [{"Key": item["Key"]} for item in page.get("Contents", [])]:
+            s3.delete_objects(Bucket=BUCKET, Delete={"Objects": keys, "Quiet": True})
+
+
+# --- Input ------------------------------------------------------------------
+
+
+def parse_source(event):
+    body = event.get("body") or ""
+    try:
+        if event.get("isBase64Encoded"):
+            body = base64.b64decode(body).decode()
+        source = json.loads(body)["url"].strip()
+    except (ValueError, KeyError, TypeError, AttributeError, binascii.Error):
+        raise ApiError(400, 'Send a JSON body like {"url": "magnet:?xt=urn:btih:..."}') from None
+    if len(source) > MAX_SOURCE_LENGTH:
+        raise ApiError(400, "The link is too long")
+
+    try:
+        parts = urlsplit(source)
+        valid_http = parts.scheme in ("http", "https") and bool(parts.hostname)
+    except ValueError:
+        raise ApiError(400, "The link is not a valid URL") from None
+    if parts.scheme == "magnet":
+        hashes = parse_qs(parts.query).get("xt", [])
+        pattern = r"urn:(btih:([0-9a-f]{40}|[a-z2-7]{32})|btmh:1220[0-9a-f]{64})"
+        if not any(re.fullmatch(pattern, h, re.IGNORECASE) for h in hashes):
+            raise ApiError(400, "The magnet link has no valid BitTorrent info hash")
+    elif not valid_http:
+        raise ApiError(400, "url must be a magnet: link or an http(s) link to a .torrent file")
+    return source
