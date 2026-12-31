@@ -1,0 +1,395 @@
+:root {
+  --petrol: #07363a;
+  --petrol-light: #0f4d52;
+  --glass: #dcebe6;
+  --gap: #bcd5ce;
+  --piece: #0b7a75;
+  --marigold: #f4b632;
+  --ink: #062b2e;
+  --ink-soft: #3d5f60;
+  --brick: #9c2a1c;
+  --radius: 4px;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+body {
+  background: var(--glass);
+  color: var(--ink);
+  font: 400 1rem/1.5 var(--archivo), system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+ul {
+  list-style: none;
+  padding: 0;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 3px solid var(--piece);
+  outline-offset: 2px;
+}
+
+.column {
+  width: min(100% - 2.5rem, 58rem);
+  margin-inline: auto;
+}
+
+/* --- Band: the link field --- */
+
+.band {
+  background: var(--petrol);
+  color: var(--glass);
+  padding-block: clamp(1.5rem, 5vw, 3.5rem) clamp(2rem, 5vw, 3.5rem);
+}
+
+.band :focus-visible,
+.login :focus-visible {
+  outline-color: var(--marigold);
+}
+
+.band-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: clamp(1.25rem, 4vw, 2.25rem);
+}
+
+h1 {
+  font-size: clamp(1.5rem, 6vw, 3.25rem);
+  font-weight: 700;
+  font-stretch: 116%;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+
+label {
+  display: block;
+  margin-bottom: 0.5rem;
+}
+
+.field-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.field-row input {
+  flex: 1;
+  min-width: 0;
+  height: 3.5rem;
+  padding-inline: 1rem;
+  border: 0;
+  border-radius: var(--radius);
+  background: #fff;
+  color: var(--ink);
+  font-size: 1.125rem;
+}
+
+.field-row input::placeholder {
+  color: #64807f;
+}
+
+.main-button {
+  height: 3.5rem;
+  padding-inline: 1.75rem;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--marigold);
+  color: var(--ink);
+  font-size: 1.125rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.main-button:hover {
+  background: #ffc74f;
+}
+
+.main-button:disabled {
+  opacity: 0.7;
+  cursor: progress;
+}
+
+.band-error {
+  margin-top: 0.75rem;
+  color: #ffd0c2;
+}
+
+/* --- Lists --- */
+
+main.column {
+  padding-block: clamp(1.75rem, 5vw, 3rem) 5rem;
+}
+
+section + section {
+  margin-top: 3.5rem;
+}
+
+h2 {
+  margin-bottom: 1rem;
+  font-size: 1rem;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+
+.torrent-name {
+  font-stretch: 84%;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.quiet-button {
+  flex: none;
+  min-height: 2.75rem;
+  padding-inline: 0.875rem;
+  border: 1px solid currentColor;
+  border-radius: var(--radius);
+  background: none;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.quiet-button:hover {
+  background: rgb(7 54 58 / 0.08);
+}
+
+.quiet-button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+/* Lines up its text, not its padding, with the right edge. */
+.quiet-button.on-band {
+  margin-right: -0.875rem;
+  border-color: transparent;
+}
+
+.quiet-button.on-band:hover {
+  background: var(--petrol-light);
+}
+
+.quiet-button.danger {
+  border-color: var(--brick);
+  background: var(--brick);
+  color: #fff;
+}
+
+.error {
+  color: var(--brick);
+}
+
+.notice {
+  max-width: 34rem;
+  margin-bottom: 2rem;
+}
+
+/* --- In progress --- */
+
+.active + .active {
+  margin-top: 3rem;
+}
+
+.active-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.active .torrent-name {
+  font-size: clamp(1.25rem, 3.5vw, 1.625rem);
+}
+
+.percent {
+  font-size: clamp(2rem, 7vw, 3.25rem);
+  font-weight: 700;
+  font-stretch: 120%;
+  font-variant-numeric: tabular-nums;
+  line-height: 0.85;
+  letter-spacing: -0.03em;
+}
+
+.piece-map {
+  display: grid;
+  grid-template-columns: repeat(50, 1fr);
+  gap: 3px;
+}
+
+.piece {
+  aspect-ratio: 1;
+  border-radius: 1px;
+  background: var(--gap);
+  transition: background-color 400ms;
+}
+
+.piece.arrived {
+  background: var(--piece);
+  animation: arrive 1.2s ease-out;
+}
+
+.piece.saved {
+  background: var(--marigold);
+}
+
+@keyframes arrive {
+  from {
+    background: #fff;
+  }
+}
+
+.searching .piece:nth-child(13n + 4) {
+  animation: search 2.4s ease-in-out infinite;
+}
+
+.searching .piece:nth-child(39n + 17) {
+  animation-delay: 0.8s;
+}
+
+.searching .piece:nth-child(39n + 30) {
+  animation-delay: 1.6s;
+}
+
+@keyframes search {
+  50% {
+    background: var(--piece);
+  }
+}
+
+.active-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.confirm {
+  display: flex;
+  flex: none;
+  gap: 0.5rem;
+}
+
+/* --- Finished --- */
+
+.finished {
+  padding-block: 1rem;
+  border-top: 1px solid var(--gap);
+}
+
+.finished-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem;
+}
+
+.finished .torrent-name {
+  font-size: 1.125rem;
+}
+
+.finished-row p:not(.error) {
+  color: var(--ink-soft);
+}
+
+.files {
+  margin-top: 1rem;
+  padding: 0.5rem 1.25rem 1.25rem;
+  border-radius: var(--radius);
+  background: #fff;
+}
+
+.files > p {
+  padding-top: 0.75rem;
+}
+
+.files li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding-block: 0.625rem;
+}
+
+.files li + li {
+  border-top: 1px solid var(--glass);
+}
+
+.files a {
+  color: var(--piece);
+  font-stretch: 90%;
+  font-weight: 550;
+  text-underline-offset: 0.2em;
+  overflow-wrap: anywhere;
+}
+
+.files li span {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.location {
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+/* --- Sign in --- */
+
+.login {
+  display: grid;
+  min-height: 100dvh;
+  padding: 1.25rem;
+  place-items: center;
+  background: var(--petrol);
+  color: var(--glass);
+}
+
+.login-content {
+  width: min(100%, 26rem);
+}
+
+.login h1 {
+  margin-bottom: 2rem;
+}
+
+@media (max-width: 36rem) {
+  .band .field-row {
+    flex-direction: column;
+  }
+
+  .band .field-row input {
+    flex: none;
+  }
+
+  .piece-map {
+    grid-template-columns: repeat(25, 1fr);
+  }
+
+  .active-footer {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

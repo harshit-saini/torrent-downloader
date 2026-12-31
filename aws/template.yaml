@@ -253,7 +253,8 @@ Resources:
         UsagePlan:
           CreateUsagePlan: PER_API
           Throttle: { RateLimit: 5, BurstLimit: 10 }
-          Quota: { Limit: 5000, Period: DAY }
+          # The web UI polls every 5 seconds, about 17,000 requests a day per open tab.
+          Quota: { Limit: 50000, Period: DAY }
 
   ApiLogs:
     Type: AWS::Logs::LogGroup

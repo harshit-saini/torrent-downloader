@@ -2,6 +2,8 @@
 
 Send a magnet link or a `.torrent` link to an API. A Fargate task downloads it and puts the files in S3. The API then gives you temporary download links.
 
+For a web page on top of this API, see [`../ui`](../ui).
+
 ```mermaid
 flowchart LR
     You -->|x-api-key| APIGW[API Gateway] --> API[Lambda: API]

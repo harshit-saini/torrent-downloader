@@ -12,7 +12,7 @@ import re
 import time
 import uuid
 from decimal import Decimal
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import boto3
 from botocore.config import Config
@@ -251,7 +251,11 @@ def list_files(job_id, token=None):
                 "size": item["Size"],
                 "url": s3.generate_presigned_url(
                     "get_object",
-                    Params={"Bucket": BUCKET, "Key": item["Key"]},
+                    Params={
+                        "Bucket": BUCKET,
+                        "Key": item["Key"],
+                        "ResponseContentDisposition": attachment(item["Key"]),
+                    },
                     ExpiresIn=LINK_EXPIRY_SECONDS,
                 ),
             }
@@ -261,6 +265,11 @@ def list_files(job_id, token=None):
     if result["IsTruncated"]:
         body["next_token"] = result["NextContinuationToken"]
     return body
+
+
+def attachment(key):
+    """Make browsers save the file instead of opening it."""
+    return f"attachment; filename*=UTF-8''{quote(key.rsplit('/', 1)[-1], safe='')}"
 
 
 def delete_files(job_id):

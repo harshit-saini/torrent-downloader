@@ -1,5 +1,5 @@
 import json
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import boto3
 import pytest
@@ -143,7 +143,11 @@ def test_completed_job_lists_files_with_links(ecs, aws):
     assert (file["path"], file["size"]) == ("Dir/ä file.txt", 5)
     url = urlsplit(file["url"])
     assert url.hostname == "files.s3.eu-west-1.amazonaws.com"
-    assert "X-Amz-Algorithm=AWS4-HMAC-SHA256" in url.query
+    query = parse_qs(url.query)
+    assert query["X-Amz-Algorithm"] == ["AWS4-HMAC-SHA256"]
+    assert query["response-content-disposition"] == [
+        "attachment; filename*=UTF-8''%C3%A4%20file.txt"
+    ]
 
 
 def test_file_list_is_paged(ecs, aws, monkeypatch):
