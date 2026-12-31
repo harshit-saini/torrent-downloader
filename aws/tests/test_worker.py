@@ -9,6 +9,7 @@ import boto3
 import libtorrent as lt
 import pytest
 
+import job as jobs
 import worker
 
 FILES = {
@@ -40,13 +41,13 @@ def seeder(tmp_path):
 
 @pytest.fixture
 def run(aws, tmp_path, monkeypatch):
-    monkeypatch.setattr(worker, "PROGRESS_INTERVAL", 0)
+    monkeypatch.setattr(jobs, "PROGRESS_INTERVAL", 0)
 
     def run(source, **fields):
         aws.put_item(Item={"job_id": "j1", "status": "QUEUED", "source": source} | fields)
         work = tmp_path / "work"
         work.mkdir()
-        code = worker.run(worker.Job(aws, "j1"), boto3.client("s3"), "files", work)
+        code = jobs.run(worker.work, jobs.Job(aws, "j1"), boto3.client("s3"), "files", work)
         assert not list(work.iterdir()), "the download folder was not removed"
         return code, aws.get_item(Key={"job_id": "j1"})["Item"]
 
@@ -124,7 +125,7 @@ def test_cancelled_job_stops_without_changing_status(seeder, run):
 
 
 def test_cancel_during_upload_stops_the_upload(seeder, run, aws, monkeypatch):
-    class CancelFirst(worker.UploadProgress):
+    class CancelFirst(jobs.UploadProgress):
         def __call__(self, sent):
             aws.update_item(
                 Key={"job_id": "j1"},
@@ -134,7 +135,7 @@ def test_cancel_during_upload_stops_the_upload(seeder, run, aws, monkeypatch):
             )
             super().__call__(sent)
 
-    monkeypatch.setattr(worker, "UploadProgress", CancelFirst)
+    monkeypatch.setattr(jobs, "UploadProgress", CancelFirst)
     code, job = run(seeder[1])
     assert (code, job["status"]) == (0, "CANCELLED")
 
@@ -147,7 +148,7 @@ def test_symlinks_are_not_uploaded(aws, tmp_path):
     folder.mkdir()
     (folder / "real.txt").write_text("ok")
     (folder / "link.txt").symlink_to(secret)
-    worker.upload(worker.Job(aws, "j1"), boto3.client("s3"), "files", Path(folder))
+    jobs.upload(jobs.Job(aws, "j1"), boto3.client("s3"), "files", Path(folder), "downloads/j1/")
     assert uploaded() == {"real.txt": b"ok"}
 
 
@@ -163,7 +164,7 @@ def test_symlinks_are_not_uploaded(aws, tmp_path):
     ],
 )
 def test_private_addresses_are_refused(url):
-    with pytest.raises(worker.JobError):
+    with pytest.raises(jobs.JobError):
         worker.fetch_torrent_file(url)
 
 
@@ -174,7 +175,7 @@ def redirect(target):
 
 
 def test_redirects_are_checked():
-    with pytest.raises(worker.JobError):
+    with pytest.raises(jobs.JobError):
         redirect("http://169.254.170.2/v2/credentials")
     with pytest.raises(worker.MagnetRedirect):
         redirect("magnet:?xt=urn:btih:" + "a" * 40)

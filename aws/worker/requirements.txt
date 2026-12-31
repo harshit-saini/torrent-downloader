@@ -1,2 +1,1 @@
 boto3==1.44.5
-libtorrent==2.1.3

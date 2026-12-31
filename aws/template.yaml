@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
-Description: Download torrents with Fargate and store the files in S3.
+Description: Download torrents with Fargate, store the files in S3 and convert videos to HLS.
 
 Parameters:
   DiskGiB:
@@ -15,6 +15,18 @@ Parameters:
     MinValue: 1
     MaxValue: 100
     Description: The API returns 429 while this many downloads are running.
+  ConverterDiskGiB:
+    Type: Number
+    Default: 50
+    MinValue: 21
+    MaxValue: 200
+    Description: Disk per conversion. It holds the video and all converted versions of it.
+  MaxConcurrentConversions:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    MaxValue: 100
+    Description: Each conversion uses 4 vCPUs. New AWS accounts may be limited to a few vCPUs in total.
   FileRetentionDays:
     Type: Number
     Default: 0
@@ -55,6 +67,13 @@ Resources:
         BlockPublicPolicy: true
         IgnorePublicAcls: true
         RestrictPublicBuckets: true
+      # Browsers play streams through signed links, which are what grants access.
+      CorsConfiguration:
+        CorsRules:
+          - AllowedMethods: [GET, HEAD]
+            AllowedOrigins: ["*"]
+            AllowedHeaders: ["*"]
+            MaxAge: 86400
       LifecycleConfiguration:
         Rules:
           - Id: remove-interrupted-uploads
@@ -66,6 +85,13 @@ Resources:
             - Id: expire-files
               Status: Enabled
               Prefix: downloads/
+              ExpirationInDays: !Ref FileRetentionDays
+            - !Ref AWS::NoValue
+          - !If
+            - ExpireFiles
+            - Id: expire-streams
+              Status: Enabled
+              Prefix: streams/
               ExpirationInDays: !Ref FileRetentionDays
             - !Ref AWS::NoValue
 
@@ -155,7 +181,7 @@ Resources:
       SecurityGroupEgress:
         - { IpProtocol: "-1", CidrIp: 0.0.0.0/0 }
 
-  # --- Fargate worker --------------------------------------------------------
+  # --- Fargate tasks ---------------------------------------------------------
   WorkerRepository:
     Type: AWS::ECR::Repository
     Properties:
@@ -241,6 +267,61 @@ Resources:
               awslogs-region: !Ref AWS::Region
               awslogs-stream-prefix: worker
 
+  ConverterTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: *ecs-tasks
+      Policies:
+        - PolicyName: converter
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub ${FilesBucket.Arn}/downloads/*
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt FilesBucket.Arn
+                Condition:
+                  StringLike: { "s3:prefix": downloads/* }
+              - Effect: Allow
+                Action: [s3:PutObject, s3:AbortMultipartUpload]
+                Resource: !Sub ${FilesBucket.Arn}/streams/*
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt JobsTable.Arn
+
+  ConverterTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub ${AWS::StackName}-converter
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: "4096"
+      Memory: "8192"
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      EphemeralStorage:
+        SizeInGiB: !Ref ConverterDiskGiB
+      ExecutionRoleArn: !GetAtt WorkerExecutionRole.Arn
+      TaskRoleArn: !GetAtt ConverterTaskRole.Arn
+      ContainerDefinitions:
+        - Name: worker
+          Image: !Sub ${WorkerRepository.RepositoryUri}:converter
+          Essential: true
+          LinuxParameters:
+            InitProcessEnabled: true
+          Environment:
+            - { Name: TABLE_NAME, Value: !Ref JobsTable }
+            - { Name: BUCKET_NAME, Value: !Ref FilesBucket }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref WorkerLogs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: converter
+
   # --- API -------------------------------------------------------------------
   DownloadApi:
     Type: AWS::Serverless::Api
@@ -270,7 +351,9 @@ Resources:
       Environment:
         Variables:
           MAX_CONCURRENT_DOWNLOADS: !Ref MaxConcurrentDownloads
-          TASK_DEFINITION_ARN: !Ref WorkerTask
+          MAX_CONCURRENT_CONVERSIONS: !Ref MaxConcurrentConversions
+          WORKER_TASK_ARN: !Ref WorkerTask
+          CONVERTER_TASK_ARN: !Ref ConverterTask
           SUBNET_IDS: !Sub ${SubnetA},${SubnetB}
           SECURITY_GROUP_ID: !Ref WorkerSecurityGroup
       Policies:
@@ -286,10 +369,12 @@ Resources:
                 StringLike: { "s3:prefix": downloads/* }
             - Effect: Allow
               Action: s3:GetObject
-              Resource: !Sub ${FilesBucket.Arn}/downloads/*
+              Resource: [!Sub "${FilesBucket.Arn}/downloads/*", !Sub "${FilesBucket.Arn}/streams/*"]
             - Effect: Allow
               Action: ecs:RunTask
-              Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-worker:*
+              Resource:
+                - !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-worker:*
+                - !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-converter:*
             - Effect: Allow
               Action: ecs:StopTask
               Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${Cluster}/*
@@ -300,7 +385,10 @@ Resources:
                 ArnEquals: { "ecs:cluster": !GetAtt Cluster.Arn }
             - Effect: Allow
               Action: iam:PassRole
-              Resource: [!GetAtt WorkerExecutionRole.Arn, !GetAtt WorkerTaskRole.Arn]
+              Resource:
+                - !GetAtt WorkerExecutionRole.Arn
+                - !GetAtt WorkerTaskRole.Arn
+                - !GetAtt ConverterTaskRole.Arn
               Condition:
                 StringEquals: { "iam:PassedToService": ecs-tasks.amazonaws.com }
       Events:
@@ -316,6 +404,18 @@ Resources:
         Cancel:
           Type: Api
           Properties: { RestApiId: !Ref DownloadApi, Path: "/downloads/{id}/cancel", Method: post }
+        CreateStream:
+          Type: Api
+          Properties: { RestApiId: !Ref DownloadApi, Path: "/downloads/{id}/streams", Method: post }
+        GetStream:
+          Type: Api
+          Properties: { RestApiId: !Ref DownloadApi, Path: "/streams/{id}", Method: get }
+        CancelStream:
+          Type: Api
+          Properties: { RestApiId: !Ref DownloadApi, Path: "/streams/{id}/cancel", Method: post }
+        GetPlaylist:
+          Type: Api
+          Properties: { RestApiId: !Ref DownloadApi, Path: "/streams/{id}/{playlist}", Method: get }
 
   # Marks jobs as failed when their task crashes or never starts, and removes
   # partly uploaded files.
@@ -334,10 +434,10 @@ Resources:
               Action: s3:ListBucket
               Resource: !GetAtt FilesBucket.Arn
               Condition:
-                StringLike: { "s3:prefix": downloads/* }
+                StringLike: { "s3:prefix": [downloads/*, streams/*] }
             - Effect: Allow
               Action: s3:DeleteObject
-              Resource: !Sub ${FilesBucket.Arn}/downloads/*
+              Resource: [!Sub "${FilesBucket.Arn}/downloads/*", !Sub "${FilesBucket.Arn}/streams/*"]
             - Effect: Allow
               Action: ecs:DescribeTasks
               Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${Cluster}/*

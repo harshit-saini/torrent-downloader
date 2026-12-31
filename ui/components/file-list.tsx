@@ -3,11 +3,17 @@ import { message, request } from "@/lib/client";
 import { formatBytes } from "@/lib/format";
 import type { Download, DownloadDetail, DownloadFile } from "@/lib/types";
 import { usePolling } from "@/lib/use-polling";
+import { StreamAction } from "./stream-action";
 
 // The links last an hour, so replace them before they expire.
 const LINK_LIFETIME_MS = 50 * 60 * 1000;
 
-export function FileList({ download }: { download: Download }) {
+export type StreamActions = {
+  onConvert: (downloadId: string, path: string) => Promise<void>;
+  onCancelStream: (id: string) => Promise<void>;
+};
+
+export function FileList({ download, onConvert, onCancelStream }: { download: Download } & StreamActions) {
   const [files, setFiles] = useState<DownloadFile[] | null>(null);
   const [location, setLocation] = useState("");
   const [nextToken, setNextToken] = useState<string>();
@@ -18,7 +24,7 @@ export function FileList({ download }: { download: Download }) {
     async (token?: string) => {
       try {
         const query = token ? `?next_token=${encodeURIComponent(token)}` : "";
-        const detail = await request<DownloadDetail>(`/${download.id}${query}`);
+        const detail = await request<DownloadDetail>(`/downloads/${download.id}${query}`);
         const page = detail.files ?? [];
         setFiles((current) => (token && current ? [...current, ...page] : page));
         setLocation(detail.s3_uri ?? "");
@@ -61,7 +67,15 @@ export function FileList({ download }: { download: Download }) {
                 <a href={file.url} download>
                   {shortPath(file.path)}
                 </a>
-                <span>{formatBytes(file.size)}</span>
+                <span className="file-size">{formatBytes(file.size)}</span>
+                {file.convertible && (
+                  <StreamAction
+                    fileName={shortPath(file.path)}
+                    stream={download.streams?.find((stream) => stream.path === file.path)}
+                    onConvert={() => onConvert(download.id, file.path)}
+                    onCancel={onCancelStream}
+                  />
+                )}
               </li>
             ))}
           </ul>

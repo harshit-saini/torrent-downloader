@@ -1,5 +1,13 @@
 import { expect, test } from "vitest";
-import { describeProgress, displayName, formatAgo, formatBytes, formatDuration } from "@/lib/format";
+import {
+  describeConversion,
+  describeProgress,
+  displayName,
+  fileTitle,
+  formatAgo,
+  formatBytes,
+  formatDuration,
+} from "@/lib/format";
 import { PIECES, pieceOrder } from "@/lib/pieces";
 import type { Download } from "@/lib/types";
 
@@ -43,6 +51,14 @@ test("describes each stage", () => {
   expect(describeProgress(download({ ...running, status: "UPLOADING", uploaded_bytes: 1e9 }))).toBe(
     "Saving to S3, 1.0 GB of 2.0 GB",
   );
+});
+
+test("describes a conversion and names a video", () => {
+  const stream = { id: "s", download_id: "a", path: "F/a.mkv" };
+  expect(describeConversion({ ...stream, status: "QUEUED" })).toBe("Starting conversion");
+  expect(describeConversion({ ...stream, status: "CONVERTING", progress_percent: 41.7 })).toBe("Converting, 41%");
+  expect(describeConversion({ ...stream, status: "UPLOADING" })).toBe("Saving, 0%");
+  expect(fileTitle("Film/My.Film.2024.mkv")).toBe("My.Film.2024");
 });
 
 test("pieces fill in a shuffled order that is stable for each download", () => {

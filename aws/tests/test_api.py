@@ -1,4 +1,6 @@
 import json
+import time
+from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
 import boto3
@@ -12,11 +14,12 @@ TASK_ARN = "arn:aws:ecs:eu-west-1:123456789012:task/c/1"
 
 class FakeEcs:
     def __init__(self):
-        self.running, self.stopped, self.started, self.tasks = [], [], [], []
+        self.running = {}
+        self.stopped, self.started, self.tasks = [], [], []
         self.failure = None
 
     def list_tasks(self, **kwargs):
-        return {"taskArns": self.running}
+        return {"taskArns": self.running.get(kwargs["family"], [])}
 
     def run_task(self, **kwargs):
         self.started.append(kwargs)
@@ -38,18 +41,19 @@ def ecs(aws, monkeypatch):
     return fake
 
 
-def call(method, resource, job_id=None, body=None, query=None):
+def call(method, resource, job_id=None, body=None, query=None, **path):
     response = app.handler(
         {
             "httpMethod": method,
             "resource": resource,
-            "pathParameters": {"id": job_id} if job_id else None,
+            "pathParameters": {"id": job_id} | path if job_id else None,
             "queryStringParameters": query,
             "body": body if body is None or isinstance(body, str) else json.dumps(body),
         },
         None,
     )
-    return response["statusCode"], json.loads(response["body"])
+    is_json = response["headers"]["Content-Type"] == "application/json"
+    return response["statusCode"], json.loads(response["body"]) if is_json else response["body"]
 
 
 def create(url=MAGNET):
@@ -109,7 +113,7 @@ def test_create_rejects_bad_input(ecs, body):
 
 
 def test_create_enforces_the_concurrency_limit(ecs):
-    ecs.running = ["a", "b"]
+    ecs.running = {"s-worker": ["a", "b"]}
     assert create()[0] == 429
     assert not ecs.started
 
@@ -176,7 +180,7 @@ def test_cancel_stops_the_task_once(ecs, aws):
 
 
 def stop(ecs, **task):
-    ecs.tasks = [{"startedBy": "j1"} | task]
+    ecs.tasks = [{"startedBy": "j1", "createdAt": datetime.now(timezone.utc)} | task]
     app.task_stopped_handler({"detail": {"taskArn": TASK_ARN}}, None)
 
 
@@ -212,3 +216,106 @@ def test_stopped_task_without_a_job_is_ignored(ecs):
     stop(ecs, startedBy="someone-else")
     ecs.tasks = []
     app.task_stopped_handler({"detail": {"taskArn": TASK_ARN}}, None)
+
+
+# --- Streams ----------------------------------------------------------------
+
+
+@pytest.fixture
+def download(ecs, aws):
+    put_job(aws, status="COMPLETED")
+    for path in ("Film/film.mkv", "Film/readme.txt"):
+        boto3.client("s3").put_object(Bucket="files", Key=f"downloads/j1/{path}", Body=b"x")
+
+
+def convert(path="Film/film.mkv", job_id="j1"):
+    return call("POST", "/downloads/{id}/streams", job_id, body={"path": path})
+
+
+def set_status(table, job_id, status):
+    table.update_item(
+        Key={"job_id": job_id},
+        UpdateExpression="SET #s = :s",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":s": status},
+    )
+
+
+def test_files_say_whether_they_can_be_converted(download):
+    files = {f["path"]: f["convertible"] for f in get("j1")[1]["files"]}
+    assert files == {"Film/film.mkv": True, "Film/readme.txt": False}
+
+
+def test_convert_starts_the_converter_and_is_listed_with_its_download(ecs, download):
+    status, stream = convert()
+    assert (status, stream["status"], stream["path"]) == (202, "QUEUED", "Film/film.mkv")
+    assert ecs.started[0]["taskDefinition"].endswith("s-converter:1")
+    assert ecs.started[0]["startedBy"] == stream["id"]
+    [listed] = call("GET", "/downloads")[1]["downloads"]
+    assert (listed["id"], [s["id"] for s in listed["streams"]]) == ("j1", [stream["id"]])
+    assert call("GET", "/streams/{id}", stream["id"])[1]["status"] == "QUEUED"
+
+
+def test_convert_refuses_what_it_cannot_convert(ecs, aws, download):
+    assert convert("Film/readme.txt")[0] == 400
+    assert convert("Film/missing.mkv")[0] == 404
+    assert convert("../j2/film.mkv")[0] == 404
+    assert convert(job_id="nope")[0] == 404
+    assert call("POST", "/downloads/{id}/streams", "j1", body={"path": 5})[0] == 400
+    put_job(aws, "running", status="DOWNLOADING")
+    assert convert(job_id="running")[0] == 409
+    ecs.running = {"s-converter": ["a"]}
+    assert convert()[0] == 429
+    assert not ecs.started
+
+
+def test_a_video_is_converted_once_at_a_time_but_can_be_retried(ecs, aws, download):
+    stream = convert()[1]
+    assert convert()[0] == 409
+    assert call("POST", "/streams/{id}/cancel", stream["id"])[1]["status"] == "CANCELLED"
+    status, again = convert()
+    assert (status, again["id"], again["status"]) == (202, stream["id"], "QUEUED")
+    assert len(ecs.started) == 2
+
+
+def test_failed_conversion_keeps_the_download(ecs, aws, download):
+    stream = convert()[1]
+    boto3.client("s3").put_object(Bucket="files", Key=f"streams/{stream['id']}/a.mp4", Body=b"x")
+    stop(ecs, startedBy=stream["id"], containers=[{"exitCode": 1}])
+    assert call("GET", "/streams/{id}", stream["id"])[1]["status"] == "FAILED"
+    keys = [o["Key"] for o in boto3.client("s3").list_objects_v2(Bucket="files")["Contents"]]
+    assert keys == ["downloads/j1/Film/film.mkv", "downloads/j1/Film/readme.txt"]
+
+
+def test_late_event_of_an_earlier_attempt_is_ignored(ecs, aws, download):
+    stream = convert()[1]
+    earlier = datetime.fromtimestamp(time.time() - 60, timezone.utc)
+    stop(ecs, startedBy=stream["id"], createdAt=earlier)
+    assert call("GET", "/streams/{id}", stream["id"])[1]["status"] == "QUEUED"
+
+
+def test_playlists_are_signed_only_when_complete(ecs, aws, download):
+    stream = convert()[1]
+    s3 = boto3.client("s3")
+    master = '#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MEDIA:TYPE=AUDIO,URI="audio0.m3u8"\nvideo0.m3u8\n'
+    media = (
+        '#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MAP:URI="video0.mp4",BYTERANGE="8@0"\n'
+        "#EXTINF:4,\n#EXT-X-BYTERANGE:9@8\nvideo0.mp4\n#EXTINF:4,\nvideo0.mp4\n#EXT-X-ENDLIST\n"
+    )
+    for name, text in (("master", master), ("video0", media)):
+        s3.put_object(Bucket="files", Key=f"streams/{stream['id']}/{name}.m3u8", Body=text.encode())
+
+    def playlist(name):
+        return call("GET", "/streams/{id}/{playlist}", stream["id"], playlist=name)
+
+    assert playlist("master.m3u8")[0] == 404
+    set_status(aws, stream["id"], "COMPLETED")
+    assert playlist("master.m3u8")[1] == master.replace("VERSION:7", "VERSION:8")
+    status, text = playlist("video0.m3u8")
+    lines = text.splitlines()
+    assert status == 200
+    assert lines[1].startswith('#EXT-X-DEFINE:NAME="file0",VALUE="https://files.s3.eu-west-1.')
+    assert lines[3] == '#EXT-X-MAP:URI="{$file0}",BYTERANGE="8@0"'
+    assert lines.count("{$file0}") == 2 and text.count("https://") == 1
+    assert playlist("../j1/x.m3u8")[0] == playlist("video9.m3u8")[0] == 404
+    assert call("GET", "/streams/{id}", "j1")[0] == 404

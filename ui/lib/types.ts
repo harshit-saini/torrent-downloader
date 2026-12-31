@@ -1,10 +1,21 @@
 export type Status =
   | "QUEUED"
   | "DOWNLOADING"
+  | "CONVERTING"
   | "UPLOADING"
   | "COMPLETED"
   | "FAILED"
   | "CANCELLED";
+
+/** A video that was, or is being, converted so that it can play in the browser. */
+export type Stream = {
+  id: string;
+  download_id: string;
+  path: string;
+  status: Status;
+  progress_percent?: number;
+  error?: string;
+};
 
 /** A download as returned by the AWS API. */
 export type Download = {
@@ -22,9 +33,11 @@ export type Download = {
   peers?: number;
   progress_percent?: number;
   error?: string;
+  /** Only in the list of downloads. */
+  streams?: Stream[];
 };
 
-export type DownloadFile = { path: string; size: number; url: string };
+export type DownloadFile = { path: string; size: number; url: string; convertible: boolean };
 
 export type DownloadDetail = Download & {
   s3_uri?: string;
@@ -32,6 +45,6 @@ export type DownloadDetail = Download & {
   next_token?: string;
 };
 
-export function isActive(download: Download) {
-  return ["QUEUED", "DOWNLOADING", "UPLOADING"].includes(download.status);
+export function isActive({ status }: { status: Status }) {
+  return ["QUEUED", "DOWNLOADING", "CONVERTING", "UPLOADING"].includes(status);
 }

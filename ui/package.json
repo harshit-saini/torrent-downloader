@@ -2,13 +2,16 @@
   "name": "torrent-downloader-ui",
   "private": true,
   "scripts": {
+    "predev": "npm run build --prefix ../hls-player",
     "dev": "next dev",
+    "prebuild": "npm run build --prefix ../hls-player",
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
+    "hls-player": "1.0.0",
     "next": "^16.5.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

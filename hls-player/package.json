@@ -1,0 +1,30 @@
+{
+  "name": "hls-player",
+  "version": "1.0.0",
+  "description": "An HLS video player with no dependencies, for any website or React app.",
+  "private": true,
+  "type": "module",
+  "sideEffects": ["*.css"],
+  "files": ["dist", "src"],
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./react": { "types": "./dist/react.d.ts", "default": "./dist/react.js" },
+    "./styles.css": "./src/styles.css"
+  },
+  "scripts": {
+    "build": "tsc",
+    "prepack": "tsc",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": { "optional": true }
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

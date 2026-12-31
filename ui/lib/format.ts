@@ -1,4 +1,4 @@
-import type { Download } from "./types";
+import type { Download, Stream } from "./types";
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"];
 
@@ -57,4 +57,16 @@ export function describeProgress(download: Download) {
   const from = `${peers} ${peers === 1 ? "peer" : "peers"}`;
   if (rate < 1000) return `${amount}, waiting for data from ${from}`;
   return `${amount} at ${formatBytes(rate)}/s from ${from}, ${formatDuration((total - done) / rate)} left`;
+}
+
+/** What a running conversion is doing now. */
+export function describeConversion({ status, progress_percent: percent }: Stream) {
+  if (status === "CONVERTING") return `Converting, ${Math.floor(percent ?? 0)}%`;
+  if (status === "UPLOADING") return `Saving, ${Math.floor(percent ?? 0)}%`;
+  return "Starting conversion";
+}
+
+/** "Film/My.Film.mkv" becomes "My.Film". */
+export function fileTitle(path: string) {
+  return path.split("/").pop()!.replace(/\.[^.]+$/, "");
 }

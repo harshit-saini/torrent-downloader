@@ -2,16 +2,16 @@ import { useState } from "react";
 import { message } from "@/lib/client";
 import { displayName, formatAgo, formatBytes } from "@/lib/format";
 import type { Download } from "@/lib/types";
-import { FileList } from "./file-list";
+import { FileList, type StreamActions } from "./file-list";
 
 type Props = {
   download: Download;
   /** True for a download that finished while the page was open. */
   openInitially: boolean;
   onRetry: (source: string) => Promise<void>;
-};
+} & StreamActions;
 
-export function FinishedDownload({ download, openInitially, onRetry }: Props) {
+export function FinishedDownload({ download, openInitially, onRetry, ...streamActions }: Props) {
   const completed = download.status === "COMPLETED";
   const [open, setOpen] = useState(openInitially && completed);
   const [retrying, setRetrying] = useState(false);
@@ -72,7 +72,7 @@ export function FinishedDownload({ download, openInitially, onRetry }: Props) {
           {error}
         </p>
       )}
-      {open && <FileList download={download} />}
+      {open && <FileList download={download} {...streamActions} />}
     </li>
   );
 }

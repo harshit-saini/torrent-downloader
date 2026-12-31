@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { message, request } from "@/lib/client";
-import { type Download, isActive } from "@/lib/types";
+import { type Download, isActive, type Stream } from "@/lib/types";
 import { usePolling } from "@/lib/use-polling";
 import { ActiveDownload } from "./active-download";
 import { AddForm } from "./add-form";
@@ -24,7 +24,7 @@ export function Downloads({ signOut }: { signOut: React.ReactNode }) {
     loading.current = true;
     const changesBefore = changes.current;
     try {
-      const { downloads: latest } = await request<{ downloads: Download[] }>("");
+      const { downloads: latest } = await request<{ downloads: Download[] }>("/downloads");
       // A list requested before a download was added or cancelled is out of date.
       if (changes.current === changesBefore) {
         setDownloads(latest);
@@ -44,19 +44,37 @@ export function Downloads({ signOut }: { signOut: React.ReactNode }) {
 
   const active = downloads?.filter(isActive) ?? [];
   const finished = downloads?.filter((download) => !isActive(download)) ?? [];
-  usePolling(refresh, active.length ? ACTIVE_INTERVAL_MS : IDLE_INTERVAL_MS);
+  const converting = finished.some((download) => download.streams?.some(isActive));
+  usePolling(refresh, active.length || converting ? ACTIVE_INTERVAL_MS : IDLE_INTERVAL_MS);
 
   async function add(source: string) {
-    const created = await request<Download>("", { url: source });
+    const created = await request<Download>("/downloads", { url: source });
     changes.current++;
     setDownloads((current) => [created, ...(current ?? [])]);
     setWatched((current) => new Set([...current, created.id]));
   }
 
   async function cancel(id: string) {
-    const cancelled = await request<Download>(`/${id}/cancel`, {});
+    const cancelled = await request<Download>(`/downloads/${id}/cancel`, {});
     changes.current++;
     setDownloads((current) => current?.map((d) => (d.id === id ? cancelled : d)) ?? null);
+  }
+
+  function putStream(stream: Stream) {
+    changes.current++;
+    const replace = (streams: Stream[] = []) => [stream, ...streams.filter(({ id }) => id !== stream.id)];
+    setDownloads(
+      (current) =>
+        current?.map((d) => (d.id === stream.download_id ? { ...d, streams: replace(d.streams) } : d)) ?? null,
+    );
+  }
+
+  async function convert(downloadId: string, path: string) {
+    putStream(await request<Stream>(`/downloads/${downloadId}/streams`, { path }));
+  }
+
+  async function cancelStream(id: string) {
+    putStream(await request<Stream>(`/streams/${id}/cancel`, {}));
   }
 
   return (
@@ -102,6 +120,8 @@ export function Downloads({ signOut }: { signOut: React.ReactNode }) {
                   download={download}
                   openInitially={watched.has(download.id)}
                   onRetry={add}
+                  onConvert={convert}
+                  onCancelStream={cancelStream}
                 />
               ))}
             </ul>

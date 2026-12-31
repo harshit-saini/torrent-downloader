@@ -5,29 +5,22 @@ it and passes only JOB_ID to the task.
 """
 
 import ipaddress
-import logging
-import mimetypes
 import os
 import shutil
 import socket
 import sys
-import tempfile
-import threading
 import time
 import urllib.request
-from pathlib import Path
 from urllib.parse import urlsplit
 
-import boto3
 import libtorrent as lt
-from botocore.exceptions import ClientError
 
-log = logging.getLogger("worker")
+import job as jobs
+from job import JobError, log
 
 METADATA_TIMEOUT = int(os.environ.get("METADATA_TIMEOUT_SECONDS", 10 * 60))
 STALL_TIMEOUT = int(os.environ.get("STALL_TIMEOUT_SECONDS", 30 * 60))
 MAX_RUNTIME = int(os.environ.get("MAX_RUNTIME_SECONDS", 12 * 60 * 60))
-PROGRESS_INTERVAL = float(os.environ.get("PROGRESS_INTERVAL_SECONDS", 10))
 
 DISK_HEADROOM = 500 * 1024 * 1024
 MAX_TORRENT_FILE = 10 * 1024 * 1024
@@ -43,48 +36,6 @@ DHT_NODES = ",".join(
         "router.utorrent.com:6881",
     ]
 )
-
-
-class JobError(Exception):
-    """A failure whose message is meant for the API caller."""
-
-
-class JobCancelled(Exception):
-    """The job is no longer active in DynamoDB, so stop working on it."""
-
-
-class Job:
-    """The DynamoDB record. Writes succeed only while the job is active."""
-
-    ACTIVE = ("QUEUED", "DOWNLOADING", "UPLOADING")
-
-    def __init__(self, table, job_id):
-        self.table = table
-        self.id = job_id
-
-    def source(self):
-        item = self.table.get_item(Key={"job_id": self.id}, ConsistentRead=True).get("Item")
-        if not item:
-            raise JobError("Job record not found")
-        return item["source"]
-
-    def update(self, **fields):
-        fields["updated_at"] = int(time.time())
-        names = {f"#{k}": k for k in fields} | {"#status": "status"}
-        values = {f":{k}": v for k, v in fields.items()}
-        active = {f":active{i}": s for i, s in enumerate(self.ACTIVE)}
-        try:
-            self.table.update_item(
-                Key={"job_id": self.id},
-                UpdateExpression="SET " + ", ".join(f"#{k} = :{k}" for k in fields),
-                ConditionExpression=f"#status IN ({', '.join(active)})",
-                ExpressionAttributeNames=names,
-                ExpressionAttributeValues=values | active,
-            )
-        except ClientError as e:
-            if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
-                raise JobCancelled from None
-            raise
 
 
 def check_public_host(url):
@@ -223,7 +174,7 @@ def download(job, source, save_path):
         if now - started > MAX_RUNTIME:
             raise JobError(f"Download exceeded the time limit at {status.progress:.1%}.")
 
-        if now - last_report >= PROGRESS_INTERVAL:
+        if now - last_report >= jobs.PROGRESS_INTERVAL:
             fields = {
                 "status": "DOWNLOADING",
                 "download_rate": status.download_payload_rate,
@@ -248,67 +199,10 @@ def download(job, source, save_path):
     flush_to_disk(session, handle)
 
 
-class UploadProgress:
-    """boto3 transfer callback. Called from several threads at once."""
-
-    def __init__(self, job):
-        self.job = job
-        self.sent = 0
-        self.last_report = time.monotonic()
-        self.lock = threading.Lock()
-
-    def __call__(self, sent):
-        with self.lock:
-            self.sent += sent
-            if time.monotonic() - self.last_report < PROGRESS_INTERVAL:
-                return
-            self.last_report = time.monotonic()
-            total = self.sent
-        self.job.update(uploaded_bytes=total)
-
-
-def upload(job, s3, bucket, save_path):
-    job.update(status="UPLOADING", uploaded_bytes=0)
-    progress = UploadProgress(job)
-    # A torrent can contain symlinks. Never follow them out of the download folder.
-    files = [p for p in sorted(save_path.rglob("*")) if p.is_file() and not p.is_symlink()]
-    if not files:
-        raise JobError("The torrent contained no files")
-    for path in files:
-        key = f"downloads/{job.id}/{path.relative_to(save_path).as_posix()}"
-        content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        log.info("Uploading s3://%s/%s", bucket, key)
-        s3.upload_file(
-            str(path), bucket, key, ExtraArgs={"ContentType": content_type}, Callback=progress
-        )
-    job.update(status="COMPLETED", uploaded_bytes=progress.sent, completed_at=int(time.time()))
-    log.info("Uploaded %d files", len(files))
-
-
-def run(job, s3, bucket, work_dir):
-    try:
-        with tempfile.TemporaryDirectory(dir=work_dir) as save_path:
-            download(job, job.source(), Path(save_path))
-            upload(job, s3, bucket, Path(save_path))
-        return 0
-    except JobCancelled:
-        log.info("Job is no longer active, stopping")
-        return 0
-    except Exception as e:
-        log.exception("Job failed")
-        message = str(e) if isinstance(e, JobError) else f"{type(e).__name__}: {e}"
-        try:
-            job.update(status="FAILED", error=message)
-        except JobCancelled:
-            pass
-        return 1
-
-
-def main():
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    job = Job(boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"]), os.environ["JOB_ID"])
-    return run(job, boto3.client("s3"), os.environ["BUCKET_NAME"], os.environ.get("WORK_DIR"))
+def work(job, s3, bucket, folder):
+    download(job, job.load()["source"], folder)
+    jobs.upload(job, s3, bucket, folder, f"downloads/{job.id}/")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(jobs.main(work))

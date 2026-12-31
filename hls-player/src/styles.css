@@ -1,0 +1,555 @@
+/* Change these on .hlsp, or on any element around it. */
+.hlsp {
+  --accent: var(--hlsp-accent, #f4b632);
+  --surface: var(--hlsp-surface, rgb(16 22 24 / 0.94));
+  --radius: var(--hlsp-radius, 6px);
+  --hlsp-buffered: rgb(255 255 255 / 0.45);
+
+  container-type: inline-size;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: var(--radius);
+  background: #000;
+  color: #fff;
+  font: 400 15px/1.4 var(--hlsp-font, inherit);
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+.hlsp *,
+.hlsp *::before,
+.hlsp *::after {
+  box-sizing: border-box;
+}
+
+.hlsp [hidden] {
+  display: none !important;
+}
+
+.hlsp-fullscreen {
+  height: 100%;
+  border-radius: 0;
+  aspect-ratio: auto;
+}
+
+.hlsp video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.hlsp-idle {
+  cursor: none;
+}
+
+.hlsp button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.hlsp svg {
+  display: block;
+  width: 24px;
+  height: 24px;
+  fill: currentColor;
+}
+
+.hlsp:focus {
+  outline: none;
+}
+
+.hlsp:focus-visible,
+.hlsp :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* --- Controls --- */
+
+.hlsp-controls,
+.hlsp-title {
+  position: absolute;
+  inset-inline: 0;
+  transition: opacity 200ms;
+}
+
+.hlsp-controls {
+  bottom: 0;
+  padding: 48px 12px 6px;
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.8));
+  pointer-events: none;
+}
+
+.hlsp-controls > * {
+  pointer-events: auto;
+}
+
+.hlsp-title {
+  top: 0;
+  padding: 14px 16px 40px;
+  overflow: hidden;
+  background: linear-gradient(rgb(0 0 0 / 0.7), transparent);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.hlsp-idle .hlsp-controls,
+.hlsp-idle .hlsp-title {
+  opacity: 0;
+}
+
+.hlsp-idle .hlsp-controls > * {
+  pointer-events: none;
+}
+
+.hlsp-buttons {
+  display: flex;
+  align-items: center;
+}
+
+.hlsp-space {
+  flex: 1;
+}
+
+.hlsp .hlsp-button {
+  display: grid;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: var(--radius);
+  place-items: center;
+}
+
+.hlsp .hlsp-button:hover {
+  background: rgb(255 255 255 / 0.16);
+}
+
+.hlsp-button.hlsp-on {
+  color: var(--accent) !important;
+}
+
+.hlsp .hlsp-clock {
+  padding: 8px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.hlsp-volume-group {
+  display: flex;
+  align-items: center;
+}
+
+.hlsp-volume {
+  width: 72px;
+  height: 24px;
+  margin: 0 8px 0 2px;
+  appearance: none;
+  background: none;
+  cursor: pointer;
+}
+
+.hlsp-volume::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, #fff calc(var(--level) * 100%), rgb(255 255 255 / 0.35) 0);
+}
+
+.hlsp-volume::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 50%;
+  appearance: none;
+  background: #fff;
+}
+
+.hlsp-volume::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, #fff calc(var(--level) * 100%), rgb(255 255 255 / 0.35) 0);
+}
+
+.hlsp-volume::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+}
+
+/* --- Timeline --- */
+
+.hlsp-timeline {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 24px;
+  margin-inline: 6px;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.hlsp-bar {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--buffered-image, none) rgb(255 255 255 / 0.22);
+  transition: height 120ms;
+}
+
+.hlsp-timeline:hover .hlsp-bar,
+.hlsp-timeline:active .hlsp-bar {
+  height: 8px;
+}
+
+.hlsp-bar::before {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--played, 0) * 100%);
+  border-radius: 2px;
+  background: var(--accent);
+  content: "";
+}
+
+.hlsp-bar::after {
+  position: absolute;
+  top: 50%;
+  left: calc(var(--played, 0) * 100%);
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  content: "";
+  transform: translate(-50%, -50%);
+}
+
+.hlsp-preview {
+  position: absolute;
+  bottom: 28px;
+  overflow: hidden;
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  pointer-events: none;
+  transform: translateX(-50%);
+  visibility: hidden;
+}
+
+.hlsp-preview.hlsp-visible {
+  visibility: visible;
+}
+
+.hlsp-preview-time {
+  padding: 3px 10px;
+}
+
+/* --- Center --- */
+
+.hlsp .hlsp-big-play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: none;
+  width: 88px;
+  height: 88px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #14201f;
+  transform: translate(-50%, -50%);
+}
+
+.hlsp .hlsp-big-play:hover {
+  background: var(--accent);
+  filter: brightness(1.1);
+}
+
+.hlsp-big-play svg {
+  width: 44px;
+  height: 44px;
+}
+
+.hlsp-new:not(.hlsp-loading) .hlsp-big-play {
+  display: grid;
+}
+
+.hlsp-spinner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 56px;
+  height: 56px;
+  margin: -28px;
+  border: 5px solid rgb(255 255 255 / 0.25);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+  animation: hlsp-spin 900ms linear infinite;
+}
+
+/* The delay keeps short waits from flashing. */
+.hlsp-loading .hlsp-spinner {
+  opacity: 1;
+  transition: opacity 150ms 300ms;
+}
+
+@keyframes hlsp-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+.hlsp-toast {
+  position: absolute;
+  top: 14%;
+  left: 50%;
+  padding: 6px 14px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-50%);
+  transition: opacity 150ms;
+}
+
+.hlsp-toast.hlsp-visible {
+  opacity: 1;
+}
+
+/* --- Captions --- */
+
+.hlsp-captions {
+  position: absolute;
+  inset-inline: 5%;
+  bottom: 92px;
+  font-size: calc(clamp(15px, 3cqw, 44px) * var(--caption-scale, 1));
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: center;
+  white-space: pre-line;
+  pointer-events: none;
+  transition: bottom 200ms;
+}
+
+.hlsp-idle .hlsp-captions {
+  bottom: 5%;
+}
+
+.hlsp-captions span {
+  padding: 0.05em 0.35em;
+  background: rgb(0 0 0 / 0.72);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+/* --- Panels --- */
+
+.hlsp-menu {
+  position: absolute;
+  right: 12px;
+  bottom: 84px;
+  min-width: 250px;
+  max-height: calc(100% - 100px);
+  padding: 6px;
+  overflow-y: auto;
+  border-radius: var(--radius);
+  /* A glow at the bottom while there is more to scroll to. The first layer moves
+     with the content, and covers the glow at the end. */
+  background:
+    linear-gradient(transparent, var(--surface) 60%) bottom / 100% 40px no-repeat local,
+    linear-gradient(transparent, rgb(255 255 255 / 0.3)) bottom / 100% 16px no-repeat scroll,
+    var(--surface);
+}
+
+.hlsp .hlsp-menu-item,
+.hlsp .hlsp-menu-back {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: calc(var(--radius) - 2px);
+  text-align: left;
+}
+
+.hlsp .hlsp-menu-item {
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.hlsp .hlsp-menu-back {
+  gap: 6px;
+  margin-bottom: 4px;
+  padding-left: 4px;
+  font-weight: 600;
+}
+
+.hlsp .hlsp-menu-item:hover,
+.hlsp .hlsp-menu-back:hover {
+  background: rgb(255 255 255 / 0.12);
+}
+
+.hlsp-menu-item[aria-checked] {
+  position: relative;
+  padding-left: 34px !important;
+}
+
+.hlsp-menu-item[aria-checked="true"]::before {
+  position: absolute;
+  left: 13px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  content: "";
+}
+
+.hlsp-menu-value {
+  color: rgb(255 255 255 / 0.7);
+}
+
+.hlsp-stats,
+.hlsp-help dl {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 4px 18px;
+  margin: 0;
+}
+
+.hlsp-stats {
+  position: absolute;
+  top: 48px;
+  left: 16px;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.hlsp dt {
+  color: rgb(255 255 255 / 0.7);
+}
+
+.hlsp dd {
+  margin: 0;
+}
+
+.hlsp-help {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  max-width: calc(100% - 24px);
+  max-height: calc(100% - 24px);
+  padding: 18px 24px;
+  overflow-y: auto;
+  border-radius: var(--radius);
+  background: var(--surface);
+  transform: translate(-50%, -50%);
+}
+
+.hlsp-help h2 {
+  margin: 0 0 10px;
+  color: inherit;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.hlsp-help dt {
+  white-space: nowrap;
+}
+
+.hlsp-error {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 14px;
+  padding: 24px;
+  background: rgb(0 0 0 / 0.82);
+  text-align: center;
+}
+
+.hlsp-error p {
+  max-width: 44ch;
+  margin: 0;
+}
+
+.hlsp .hlsp-retry {
+  min-height: 44px;
+  padding: 0 20px;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: #14201f;
+  font-weight: 600;
+}
+
+/* --- Small players and touch screens --- */
+
+@container (max-width: 560px) {
+  .hlsp-volume,
+  .hlsp-buttons > [title$="10 seconds"] {
+    display: none !important;
+  }
+
+  .hlsp-controls {
+    padding-inline: 4px;
+  }
+
+  .hlsp .hlsp-big-play {
+    width: 64px;
+    height: 64px;
+  }
+
+  .hlsp-captions {
+    bottom: 80px;
+  }
+
+  /* There is no room above the controls. */
+  .hlsp-menu {
+    right: 8px;
+    bottom: 8px;
+    max-height: calc(100% - 16px);
+  }
+
+  .hlsp .hlsp-menu-item,
+  .hlsp .hlsp-menu-back {
+    min-height: 44px;
+  }
+
+  .hlsp-stats {
+    top: 8px;
+    left: 8px;
+    font-size: 11px;
+  }
+}
+
+@media (hover: none) {
+  .hlsp-volume {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hlsp *,
+  .hlsp *::before {
+    transition: none !important;
+  }
+
+  .hlsp-spinner {
+    animation-duration: 3s;
+  }
+}

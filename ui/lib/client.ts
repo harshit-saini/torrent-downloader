@@ -1,8 +1,8 @@
 /** Calls this app's own API from the browser. Throws an Error fit to show. */
-export async function request<T>(path: string, body?: unknown): Promise<T> {
+export async function request<T>(path: `/${string}`, body?: unknown): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api/downloads${path}`, {
+    response = await fetch(`/api${path}`, {
       method: body === undefined ? "GET" : "POST",
       headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),

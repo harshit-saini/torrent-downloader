@@ -19,10 +19,12 @@ os.environ.update(
     TABLE_NAME="jobs",
     BUCKET_NAME="files",
     CLUSTER_ARN="arn:aws:ecs:eu-west-1:123456789012:cluster/c",
-    TASK_DEFINITION_ARN="arn:aws:ecs:eu-west-1:123456789012:task-definition/worker:1",
+    WORKER_TASK_ARN="arn:aws:ecs:eu-west-1:123456789012:task-definition/s-worker:1",
+    CONVERTER_TASK_ARN="arn:aws:ecs:eu-west-1:123456789012:task-definition/s-converter:1",
     SUBNET_IDS="subnet-a,subnet-b",
     SECURITY_GROUP_ID="sg-1",
     MAX_CONCURRENT_DOWNLOADS="2",
+    MAX_CONCURRENT_CONVERSIONS="1",
 )
 os.environ.pop("AWS_PROFILE", None)
 

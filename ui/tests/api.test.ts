@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { GET as getOne } from "@/app/api/downloads/[id]/route";
 import { POST as cancel } from "@/app/api/downloads/[id]/cancel/route";
+import { POST as convert } from "@/app/api/downloads/[id]/streams/route";
 import { GET as list, POST as create } from "@/app/api/downloads/route";
+import { GET as playlist } from "@/app/api/streams/[id]/[playlist]/route";
+import { POST as cancelStream } from "@/app/api/streams/[id]/cancel/route";
 import { createToken, isPassword, isValidToken } from "@/lib/session";
 
 const ID = "0b0e7b9e-6f7c-4c57-9a53-0d3f0c9a1f11";
@@ -13,7 +16,9 @@ vi.mock("next/headers", () => ({
 }));
 
 const aws = vi.fn<typeof fetch>();
+const STREAM = `${ID}-0123456789ab`;
 const withId = (id: string) => ({ params: Promise.resolve({ id }) });
+const withPlaylist = (id: string, name: string) => ({ params: Promise.resolve({ id, playlist: name }) });
 
 beforeEach(() => {
   vi.stubEnv("API_URL", "https://aws.example/v1/");
@@ -36,8 +41,11 @@ test("every route refuses a signed-out visitor without calling AWS", async () =>
     create(new Request("https://ui.example", { method: "POST", body: "{}" })),
     getOne(new Request("https://ui.example"), withId(ID)),
     cancel(new Request("https://ui.example", { method: "POST" }), withId(ID)),
+    convert(new Request("https://ui.example", { method: "POST", body: "{}" }), withId(ID)),
+    cancelStream(new Request("https://ui.example", { method: "POST" }), withId(STREAM)),
+    playlist(new Request("https://ui.example"), withPlaylist(STREAM, "master.m3u8")),
   ]);
-  expect(responses.map((r) => r.status)).toEqual([401, 401, 401, 401]);
+  expect(responses.map((r) => r.status)).toEqual(Array(7).fill(401));
   expect(aws).not.toHaveBeenCalled();
 });
 
@@ -49,6 +57,18 @@ test("adds the API key and forwards the body", async () => {
   const [url, init] = aws.mock.calls[0];
   expect(url).toBe("https://aws.example/v1/downloads");
   expect(init).toMatchObject({ method: "POST", body, headers: { "x-api-key": "secret-key" } });
+});
+
+test("passes playlists on as they are", async () => {
+  const type = "application/vnd.apple.mpegurl";
+  aws.mockResolvedValue(new Response("#EXTM3U\n", { headers: { "Content-Type": type } }));
+  const response = await playlist(new Request("https://ui.example"), withPlaylist(STREAM, "video0.m3u8"));
+  expect(aws.mock.calls[0][0]).toBe(`https://aws.example/v1/streams/${STREAM}/video0.m3u8`);
+  expect([response.headers.get("Content-Type"), await response.text()]).toEqual([type, "#EXTM3U\n"]);
+  aws.mockClear();
+  const bad = await playlist(new Request("https://ui.example"), withPlaylist(STREAM, "../cancel"));
+  expect(bad.status).toBe(404);
+  expect(aws).not.toHaveBeenCalled();
 });
 
 test("passes the page token and refuses ids that could change the path", async () => {

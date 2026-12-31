@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploys the stack, then builds and pushes the worker image.
+# Deploys the stack, then builds and pushes the images of the two Fargate tasks.
 #
 #   ./deploy.sh
 #   ./deploy.sh --parameter-overrides DiskGiB=100 MaxConcurrentDownloads=5
@@ -37,10 +37,13 @@ output() {
     --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
 }
 
-IMAGE="$(output WorkerRepositoryUri):latest"
-aws ecr get-login-password | docker login --username AWS --password-stdin "${IMAGE%%/*}"
-docker build --platform linux/amd64 --provenance=false -t "$IMAGE" worker
-docker push "$IMAGE"
+REPOSITORY="$(output WorkerRepositoryUri)"
+aws ecr get-login-password | docker login --username AWS --password-stdin "${REPOSITORY%%/*}"
+for IMAGE in downloader:latest converter:converter; do
+  docker build --platform linux/amd64 --provenance=false \
+    --target "${IMAGE%:*}" -t "$REPOSITORY:${IMAGE#*:}" worker
+  docker push "$REPOSITORY:${IMAGE#*:}"
+done
 
 cat <<EOF
 
